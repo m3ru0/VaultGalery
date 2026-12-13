@@ -9,33 +9,38 @@ import android.os.Environment
 import android.provider.Settings
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayCircleFilled
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -63,7 +68,6 @@ import coil.compose.AsyncImage
 import coil.decode.VideoFrameDecoder
 import java.io.File
 
-// Paleta principal extraída + tonos oscuros armónicos
 private val CharcoalBg = Color(0xFF2B2B2B)
 private val SurfaceDark = Color(0xFF1F1F1F)
 private val PineNeedle = Color(0xFF20483A)
@@ -137,9 +141,32 @@ fun File.isVideoFile(): Boolean = extension.lowercase() in VideoExts
 fun File.isImageFile(): Boolean = extension.lowercase() in ImageExts
 fun File.isMediaFile(): Boolean = isVideoFile() || isImageFile()
 
+fun moveFileSafely(source: File, targetDir: File): Boolean {
+    if (!targetDir.exists()) targetDir.mkdirs()
+    if (source.parentFile?.absolutePath == targetDir.absolutePath) return false
+    var dest = File(targetDir, source.name)
+    if (dest.exists()) {
+        val base = source.nameWithoutExtension
+        val ext = if (source.extension.isNotEmpty()) ".${source.extension}" else ""
+        var counter = 1
+        while (dest.exists()) {
+            dest = File(targetDir, "${base}_$counter$ext")
+            counter++
+        }
+    }
+    if (source.renameTo(dest)) return true
+    return try {
+        source.copyTo(dest, overwrite = false)
+        source.delete()
+    } catch (_: Exception) {
+        false
+    }
+}
+
 @Composable
 fun BrutalBox(
     modifier: Modifier = Modifier,
+    fillWidth: Boolean = false,
     containerColor: Color = SurfaceDark,
     borderColor: Color = BrutalBorder,
     shadowColor: Color = BrutalShadow,
@@ -158,7 +185,7 @@ fun BrutalBox(
         )
         Box(
             modifier = Modifier
-                .fillMaxWidth()
+                .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
                 .clip(RoundedCornerShape(cornerRadius))
                 .background(containerColor)
                 .border(2.dp, borderColor, RoundedCornerShape(cornerRadius))
@@ -203,6 +230,33 @@ fun VaultGalleryApp(externalUri: Uri?) {
         return
     }
 
+    // Ruta única elegida por el usuario
+    var selectedRootPath by remember {
+        mutableStateOf(prefs.getString("selected_root_path", "") ?: "")
+    }
+    var isPickingRoot by remember {
+        val saved = File(selectedRootPath)
+        mutableStateOf(selectedRootPath.isEmpty() || !saved.exists() || !saved.isDirectory)
+    }
+
+    if (isPickingRoot) {
+        RootFolderPickerScreen(
+            rootStorage = rootStorage,
+            initialPath = selectedRootPath.ifEmpty { rootStorage.absolutePath },
+            canCancel = selectedRootPath.isNotEmpty() && File(selectedRootPath).exists(),
+            onCancel = { isPickingRoot = false },
+            onFolderSelected = { chosenDir ->
+                selectedRootPath = chosenDir.absolutePath
+                prefs.edit().putString("selected_root_path", chosenDir.absolutePath).apply()
+                isPickingRoot = false
+            }
+        )
+        return
+    }
+
+    val activeRoot = remember(selectedRootPath) { File(selectedRootPath) }
+    var currentDir by remember(activeRoot) { mutableStateOf(activeRoot) }
+
     val imageLoader = remember {
         ImageLoader.Builder(context)
             .components { add(VideoFrameDecoder.Factory()) }
@@ -210,19 +264,20 @@ fun VaultGalleryApp(externalUri: Uri?) {
             .build()
     }
 
-    var homePath by remember {
-        mutableStateOf(prefs.getString("home_path", rootStorage.absolutePath) ?: rootStorage.absolutePath)
-    }
-    var currentDir by remember {
-        val saved = File(homePath)
-        mutableStateOf(if (saved.exists() && saved.isDirectory) saved else rootStorage)
-    }
     var refreshTrigger by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
+    var showMenu by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var colorPickerFolder by remember { mutableStateOf<File?>(null) }
     var viewerStartIndex by remember { mutableStateOf<Int?>(null) }
+
+    // Estado del modo "Acomodar archivos"
+    var isOrganizeMode by remember { mutableStateOf(false) }
+    var selectedPaths by remember { mutableStateOf(setOf<String>()) }
+    var showMoveDestinationDialog by remember { mutableStateOf(false) }
+
+    val isAtMainRoot = currentDir.absolutePath == activeRoot.absolutePath
 
     val (subfolders, mediaFiles) = remember(currentDir, refreshTrigger, searchQuery) {
         val children = currentDir.listFiles()?.toList().orEmpty()
@@ -238,15 +293,19 @@ fun VaultGalleryApp(externalUri: Uri?) {
         dirs to media
     }
 
-    BackHandler(enabled = viewerStartIndex != null || showSearch || currentDir.absolutePath != rootStorage.absolutePath) {
+    BackHandler(enabled = viewerStartIndex != null || isOrganizeMode || showSearch || !isAtMainRoot) {
         when {
             viewerStartIndex != null -> viewerStartIndex = null
+            isOrganizeMode -> {
+                isOrganizeMode = false
+                selectedPaths = emptySet()
+            }
             showSearch -> {
                 showSearch = false
                 searchQuery = ""
             }
-            else -> currentDir.parentFile?.let { parent ->
-                if (parent.absolutePath.startsWith(rootStorage.absolutePath)) {
+            !isAtMainRoot -> currentDir.parentFile?.let { parent ->
+                if (parent.absolutePath.startsWith(activeRoot.absolutePath)) {
                     currentDir = parent
                 }
             }
@@ -263,126 +322,167 @@ fun VaultGalleryApp(externalUri: Uri?) {
         return
     }
 
-    val isPinnedHome = currentDir.absolutePath == homePath
-
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(CharcoalBg)
             .statusBarsPadding()
-            .padding(horizontal = 14.dp)
     ) {
-        // Barra superior estilo Neobrutalista (botones cuadrados con borde y sombra)
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 10.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .fillMaxSize()
+                .padding(horizontal = 14.dp)
         ) {
-            if (currentDir.absolutePath != rootStorage.absolutePath) {
+            // Barra superior: izquierda (Carpeta o Atrás) | derecha (Buscar + 3 puntitos)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (!isAtMainRoot) {
+                    BrutalBox(
+                        containerColor = SurfaceDark,
+                        cornerRadius = 12.dp,
+                        shadowOffset = 3.dp,
+                        onClick = { currentDir.parentFile?.let { currentDir = it } }
+                    ) {
+                        Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás", tint = Wheat)
+                        }
+                    }
+                } else {
+                    BrutalBox(
+                        containerColor = PineNeedle,
+                        cornerRadius = 12.dp,
+                        shadowOffset = 3.dp
+                    ) {
+                        Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Folder, contentDescription = null, tint = Wheat)
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BrutalBox(
+                        containerColor = if (showSearch) BrickRed else SurfaceDark,
+                        cornerRadius = 12.dp,
+                        shadowOffset = 3.dp,
+                        onClick = {
+                            showSearch = !showSearch
+                            if (!showSearch) searchQuery = ""
+                        }
+                    ) {
+                        Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (showSearch) Icons.Default.Close else Icons.Default.Search,
+                                contentDescription = "Buscar",
+                                tint = Wheat
+                            )
+                        }
+                    }
+
+                    // Botón 3 puntitos con menú desplegable
+                    Box {
+                        BrutalBox(
+                            containerColor = if (isOrganizeMode) PineNeedle else SurfaceDark,
+                            cornerRadius = 12.dp,
+                            shadowOffset = 3.dp,
+                            onClick = { showMenu = true }
+                        ) {
+                            Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "Opciones",
+                                    tint = Wheat
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = showMenu,
+                            onDismissRequest = { showMenu = false },
+                            modifier = Modifier
+                                .background(SurfaceDark)
+                                .border(2.dp, BrutalBorder, RoundedCornerShape(8.dp))
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isOrganizeMode) "Salir de acomodar" else "Acomodar archivos",
+                                        color = Wheat,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null, tint = Wheat)
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    isOrganizeMode = !isOrganizeMode
+                                    selectedPaths = emptySet()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Cambiar carpeta principal",
+                                        color = Wheat,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.FolderOpen, contentDescription = null, tint = Wheat)
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    isOrganizeMode = false
+                                    selectedPaths = emptySet()
+                                    isPickingRoot = true
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Título de la carpeta actual
+            Text(
+                text = currentDir.name,
+                color = Wheat,
+                fontSize = 28.sp,
+                lineHeight = 32.sp,
+                fontWeight = FontWeight.Black,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            val relativeSubpath = currentDir.absolutePath
+                .removePrefix(activeRoot.absolutePath)
+                .ifEmpty { "/${activeRoot.name}" }
+            Text(
+                text = relativeSubpath,
+                color = Wheat.copy(alpha = 0.65f),
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
+
+            // Buscador si está activo
+            if (showSearch) {
                 BrutalBox(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                    fillWidth = true,
                     containerColor = SurfaceDark,
                     cornerRadius = 12.dp,
-                    shadowOffset = 3.dp,
-                    onClick = { currentDir.parentFile?.let { currentDir = it } }
+                    shadowOffset = 4.dp
                 ) {
-                    Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás", tint = Wheat)
-                    }
-                }
-            } else {
-                BrutalBox(
-                    containerColor = PineNeedle,
-                    cornerRadius = 12.dp,
-                    shadowOffset = 3.dp
-                ) {
-                    Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.Folder, contentDescription = null, tint = Wheat)
-                    }
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BrutalBox(
-                    containerColor = if (isPinnedHome) PineNeedle else SurfaceDark,
-                    cornerRadius = 12.dp,
-                    shadowOffset = 3.dp,
-                    onClick = {
-                        val newHome = if (isPinnedHome) rootStorage.absolutePath else currentDir.absolutePath
-                        homePath = newHome
-                        prefs.edit().putString("home_path", newHome).apply()
-                    }
-                ) {
-                    Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isPinnedHome) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                            contentDescription = "Fijar inicio",
-                            tint = Wheat
-                        )
-                    }
-                }
-
-                BrutalBox(
-                    containerColor = if (showSearch) BrickRed else SurfaceDark,
-                    cornerRadius = 12.dp,
-                    shadowOffset = 3.dp,
-                    onClick = {
-                        showSearch = !showSearch
-                        if (!showSearch) searchQuery = ""
-                    }
-                ) {
-                    Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (showSearch) Icons.Default.Close else Icons.Default.Search,
-                            contentDescription = "Buscar",
-                            tint = Wheat
-                        )
-                    }
-                }
-            }
-        }
-
-        // Título grande estilo Tuckii
-        Text(
-            text = if (currentDir.absolutePath == rootStorage.absolutePath) "Vault\nGallery." else currentDir.name,
-            color = Wheat,
-            fontSize = 30.sp,
-            lineHeight = 33.sp,
-            fontWeight = FontWeight.Black,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 4.dp)
-        )
-        Text(
-            text = currentDir.absolutePath.removePrefix(rootStorage.absolutePath).ifEmpty { "/storage/emulated/0" },
-            color = Wheat.copy(alpha = 0.65f),
-            fontSize = 12.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(bottom = 12.dp)
-        )
-
-        // Barra de acción rápida + botón "+" para crear carpeta dentro de la carpeta actual
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            BrutalBox(
-                modifier = Modifier.weight(1f),
-                containerColor = SurfaceDark,
-                cornerRadius = 12.dp,
-                shadowOffset = 4.dp,
-                onClick = { if (!showSearch) showNewFolderDialog = true }
-            ) {
-                if (showSearch) {
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        placeholder = { Text("Filtrar carpetas o videos...", color = Wheat.copy(alpha = 0.5f), fontSize = 14.sp) },
+                        placeholder = { Text("Buscar en esta carpeta...", color = Wheat.copy(alpha = 0.5f), fontSize = 14.sp) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = Color.Transparent,
@@ -393,114 +493,235 @@ fun VaultGalleryApp(externalUri: Uri?) {
                         ),
                         modifier = Modifier.fillMaxWidth().height(52.dp)
                     )
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                }
+            }
+
+            // Barra con "+" SOLO en la carpeta principal (no aparece dentro de subcarpetas)
+            if (isAtMainRoot && !showSearch) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    BrutalBox(
+                        modifier = Modifier.weight(1f),
+                        fillWidth = true,
+                        containerColor = SurfaceDark,
+                        cornerRadius = 12.dp,
+                        shadowOffset = 4.dp,
+                        onClick = { showNewFolderDialog = true }
                     ) {
-                        Text(
-                            text = "Nueva subcarpeta aquí",
-                            color = Wheat.copy(alpha = 0.8f),
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Icon(
-                            imageVector = Icons.Default.CreateNewFolder,
-                            contentDescription = null,
-                            tint = Wheat.copy(alpha = 0.8f),
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Nueva subcarpeta aquí",
+                                color = Wheat.copy(alpha = 0.85f),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Icon(
+                                imageVector = Icons.Default.CreateNewFolder,
+                                contentDescription = null,
+                                tint = Wheat.copy(alpha = 0.85f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    BrutalBox(
+                        containerColor = BrickRed,
+                        cornerRadius = 12.dp,
+                        shadowOffset = 4.dp,
+                        onClick = { showNewFolderDialog = true }
+                    ) {
+                        Box(modifier = Modifier.size(50.dp), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "Crear carpeta",
+                                tint = Wheat,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
                     }
                 }
             }
 
-            BrutalBox(
-                containerColor = BrickRed,
-                cornerRadius = 12.dp,
-                shadowOffset = 4.dp,
-                onClick = { showNewFolderDialog = true }
-            ) {
-                Box(modifier = Modifier.size(52.dp), contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = "Crear carpeta",
-                        tint = Wheat,
-                        modifier = Modifier.size(28.dp)
+            // Cuadrícula escalonada tipo Pinterest (respeta proporción natural de cada foto/video)
+            if (subfolders.isEmpty() && mediaFiles.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = if (isAtMainRoot) "Carpeta vacía — toca + para crear una subcarpeta" else "Subcarpeta vacía",
+                        color = Wheat.copy(alpha = 0.6f),
+                        fontSize = 14.sp
                     )
+                }
+            } else {
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(2),
+                    contentPadding = PaddingValues(bottom = if (isOrganizeMode) 90.dp else 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalItemSpacing = 10.dp,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (subfolders.isNotEmpty()) {
+                        item(span = StaggeredGridItemSpan.FullLine) {
+                            Text(
+                                text = "Subcarpetas (${subfolders.size})",
+                                color = Wheat,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                modifier = Modifier.padding(bottom = 2.dp)
+                            )
+                        }
+                        itemsIndexed(
+                            items = subfolders,
+                            key = { _, f -> f.absolutePath }
+                        ) { _, folder ->
+                            val savedHex = prefs.getString("color_${folder.absolutePath}", "#20483A") ?: "#20483A"
+                            val folderColor = remember(savedHex, refreshTrigger) { parseHexColor(savedHex, PineNeedle) }
+                            val isSelected = folder.absolutePath in selectedPaths
+                            NeoBrutalFolderCard(
+                                folder = folder,
+                                accentColor = folderColor,
+                                isSelectMode = isOrganizeMode,
+                                isSelected = isSelected,
+                                onClick = {
+                                    if (isOrganizeMode) {
+                                        selectedPaths = if (isSelected) {
+                                            selectedPaths - folder.absolutePath
+                                        } else {
+                                            selectedPaths + folder.absolutePath
+                                        }
+                                    } else {
+                                        currentDir = folder
+                                    }
+                                },
+                                onLongClick = {
+                                    if (!isOrganizeMode) colorPickerFolder = folder
+                                }
+                            )
+                        }
+                    }
+
+                    if (mediaFiles.isNotEmpty()) {
+                        item(span = StaggeredGridItemSpan.FullLine) {
+                            Text(
+                                text = "Archivos (${mediaFiles.size})",
+                                color = Wheat,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                            )
+                        }
+                        itemsIndexed(
+                            items = mediaFiles,
+                            key = { _, f -> f.absolutePath }
+                        ) { index, file ->
+                            val isSelected = file.absolutePath in selectedPaths
+                            PinterestMediaTile(
+                                file = file,
+                                imageLoader = imageLoader,
+                                isSelectMode = isOrganizeMode,
+                                isSelected = isSelected,
+                                onClick = {
+                                    if (isOrganizeMode) {
+                                        selectedPaths = if (isSelected) {
+                                            selectedPaths - file.absolutePath
+                                        } else {
+                                            selectedPaths + file.absolutePath
+                                        }
+                                    } else {
+                                        viewerStartIndex = index
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // Cuadrícula mixta: tarjetas estilo carpeta física (2 columnas) + miniaturas multimedia (3 columnas)
-        if (subfolders.isEmpty() && mediaFiles.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Carpeta vacía — toca + para crear una subcarpeta", color = Wheat.copy(alpha = 0.6f), fontSize = 14.sp)
-            }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(6),
-                contentPadding = PaddingValues(bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
+        // Barra flotante inferior cuando estás en modo "Acomodar archivos"
+        if (isOrganizeMode) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(14.dp)
             ) {
-                if (subfolders.isNotEmpty()) {
-                    item(span = { GridItemSpan(6) }) {
+                BrutalBox(
+                    fillWidth = true,
+                    containerColor = PineNeedle,
+                    cornerRadius = 14.dp,
+                    shadowOffset = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
                         Text(
-                            text = "Colecciones (${subfolders.size})",
+                            text = "${selectedPaths.size} seleccionados",
                             color = Wheat,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            modifier = Modifier.padding(bottom = 2.dp)
+                            fontSize = 14.sp
                         )
-                    }
-                    itemsIndexed(
-                        items = subfolders,
-                        key = { _, f -> f.absolutePath },
-                        span = { _, _ -> GridItemSpan(3) }
-                    ) { _, folder ->
-                        val savedHex = prefs.getString("color_${folder.absolutePath}", "#20483A") ?: "#20483A"
-                        val folderColor = remember(savedHex, refreshTrigger) { parseHexColor(savedHex, PineNeedle) }
-                        NeoBrutalFolderCard(
-                            folder = folder,
-                            accentColor = folderColor,
-                            onClick = { currentDir = folder },
-                            onLongClick = { colorPickerFolder = folder }
-                        )
-                    }
-                }
-
-                if (mediaFiles.isNotEmpty()) {
-                    item(span = { GridItemSpan(6) }) {
-                        Text(
-                            text = "Archivos (${mediaFiles.size})",
-                            color = Wheat,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
-                        )
-                    }
-                    itemsIndexed(
-                        items = mediaFiles,
-                        key = { _, f -> f.absolutePath },
-                        span = { _, _ -> GridItemSpan(2) }
-                    ) { index, file ->
-                        NeoBrutalMediaTile(
-                            file = file,
-                            imageLoader = imageLoader,
-                            onClick = { viewerStartIndex = index }
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = {
+                                isOrganizeMode = false
+                                selectedPaths = emptySet()
+                            }) {
+                                Text("Cancelar", color = Wheat.copy(alpha = 0.8f))
+                            }
+                            Button(
+                                onClick = { if (selectedPaths.isNotEmpty()) showMoveDestinationDialog = true },
+                                enabled = selectedPaths.isNotEmpty(),
+                                colors = ButtonDefaults.buttonColors(containerColor = BrickRed, contentColor = Wheat)
+                            ) {
+                                Text("Mover a...", fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    // Diálogo para crear subcarpeta con selector de color Hex incluido
+    // Diálogo para elegir destino al mover archivos
+    if (showMoveDestinationDialog) {
+        MoveDestinationDialog(
+            rootDir = activeRoot,
+            currentDir = currentDir,
+            excludedPaths = selectedPaths,
+            onDismiss = { showMoveDestinationDialog = false },
+            onMoveConfirmed = { targetDir ->
+                var movedCount = 0
+                selectedPaths.forEach { path ->
+                    val src = File(path)
+                    if (src.exists() && moveFileSafely(src, targetDir)) {
+                        movedCount++
+                    }
+                }
+                Toast.makeText(context, "$movedCount elementos movidos", Toast.LENGTH_SHORT).show()
+                selectedPaths = emptySet()
+                isOrganizeMode = false
+                showMoveDestinationDialog = false
+                refreshTrigger++
+            }
+        )
+    }
+
     if (showNewFolderDialog) {
         CreateFolderDialog(
             onDismiss = { showNewFolderDialog = false },
@@ -517,7 +738,6 @@ fun VaultGalleryApp(externalUri: Uri?) {
         )
     }
 
-    // Diálogo al mantener presionada una carpeta para cambiar su color Hex
     colorPickerFolder?.let { targetFolder ->
         val currentHex = prefs.getString("color_${targetFolder.absolutePath}", "#20483A") ?: "#20483A"
         FolderColorDialog(
@@ -533,11 +753,272 @@ fun VaultGalleryApp(externalUri: Uri?) {
     }
 }
 
+// Pantalla inicial para que elijas la única carpeta que mostrará la galería
+@Composable
+fun RootFolderPickerScreen(
+    rootStorage: File,
+    initialPath: String,
+    canCancel: Boolean,
+    onCancel: () -> Unit,
+    onFolderSelected: (File) -> Unit
+) {
+    var browseDir by remember {
+        val start = File(initialPath)
+        mutableStateOf(if (start.exists() && start.isDirectory) start else rootStorage)
+    }
+
+    val folders = remember(browseDir) {
+        browseDir.listFiles()
+            ?.filter { it.isDirectory && !it.name.startsWith(".") }
+            ?.sortedBy { it.name.lowercase() }
+            .orEmpty()
+    }
+
+    BackHandler(enabled = browseDir.absolutePath != rootStorage.absolutePath || canCancel) {
+        if (browseDir.absolutePath != rootStorage.absolutePath) {
+            browseDir.parentFile?.let { browseDir = it }
+        } else if (canCancel) {
+            onCancel()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CharcoalBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            if (browseDir.absolutePath != rootStorage.absolutePath) {
+                BrutalBox(
+                    containerColor = SurfaceDark,
+                    cornerRadius = 12.dp,
+                    shadowOffset = 3.dp,
+                    onClick = { browseDir.parentFile?.let { browseDir = it } }
+                ) {
+                    Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás", tint = Wheat)
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.size(44.dp))
+            }
+
+            if (canCancel) {
+                TextButton(onClick = onCancel) {
+                    Text("Cancelar", color = Wheat)
+                }
+            }
+        }
+
+        Text(
+            text = "Elige tu carpeta",
+            color = Wheat,
+            fontSize = 28.sp,
+            fontWeight = FontWeight.Black,
+            modifier = Modifier.padding(top = 8.dp)
+        )
+        Text(
+            text = browseDir.absolutePath.removePrefix(rootStorage.absolutePath).ifEmpty { "/storage/emulated/0" },
+            color = Wheat.copy(alpha = 0.7f),
+            fontSize = 12.sp,
+            modifier = Modifier.padding(bottom = 12.dp)
+        )
+
+        BrutalBox(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+            fillWidth = true,
+            containerColor = PineNeedle,
+            cornerRadius = 12.dp,
+            shadowOffset = 4.dp,
+            onClick = { onFolderSelected(browseDir) }
+        ) {
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Usar \"${browseDir.name}\" como carpeta única",
+                    color = Wheat,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp
+                )
+            }
+        }
+
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            items(folders, key = { it.absolutePath }) { folder ->
+                BrutalBox(
+                    fillWidth = true,
+                    containerColor = SurfaceDark,
+                    cornerRadius = 10.dp,
+                    shadowOffset = 3.dp,
+                    onClick = { browseDir = folder }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(Icons.Default.Folder, contentDescription = null, tint = Wheat)
+                        Text(
+                            text = folder.name,
+                            color = Wheat,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MoveDestinationDialog(
+    rootDir: File,
+    currentDir: File,
+    excludedPaths: Set<String>,
+    onDismiss: () -> Unit,
+    onMoveConfirmed: (File) -> Unit
+) {
+    var browseTarget by remember { mutableStateOf(currentDir) }
+    var newSubName by remember { mutableStateOf("") }
+    var showInlineCreate by remember { mutableStateOf(false) }
+
+    val availableSubfolders = remember(browseTarget, excludedPaths, showInlineCreate) {
+        browseTarget.listFiles()
+            ?.filter { it.isDirectory && it.name != ".thumbnails" && it.absolutePath !in excludedPaths }
+            ?.sortedBy { it.name.lowercase() }
+            .orEmpty()
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceDark,
+        title = {
+            Column {
+                Text("Mover a carpeta", color = Wheat, fontWeight = FontWeight.Bold)
+                Text(
+                    text = browseTarget.absolutePath.removePrefix(rootDir.absolutePath).ifEmpty { "/${rootDir.name}" },
+                    color = Wheat.copy(alpha = 0.65f),
+                    fontSize = 12.sp
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (browseTarget.absolutePath != rootDir.absolutePath) {
+                        TextButton(onClick = {
+                            browseTarget.parentFile?.let {
+                                if (it.absolutePath.startsWith(rootDir.absolutePath)) browseTarget = it
+                            }
+                        }) {
+                            Text("← Subir nivel", color = Wheat)
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
+                    }
+
+                    TextButton(onClick = { showInlineCreate = !showInlineCreate }) {
+                        Text("+ Nueva carpeta", color = Wheat)
+                    }
+                }
+
+                if (showInlineCreate) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = newSubName,
+                            onValueChange = { newSubName = it },
+                            placeholder = { Text("Nombre", fontSize = 13.sp) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = Wheat,
+                                unfocusedBorderColor = Wheat.copy(alpha = 0.4f),
+                                focusedTextColor = Wheat,
+                                unfocusedTextColor = Wheat
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                val clean = newSubName.trim().replace("/", "_")
+                                if (clean.isNotEmpty()) {
+                                    val created = File(browseTarget, clean)
+                                    if (!created.exists()) created.mkdirs()
+                                    browseTarget = created
+                                    newSubName = ""
+                                    showInlineCreate = false
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = PineNeedle, contentColor = Wheat)
+                        ) {
+                            Text("Crear")
+                        }
+                    }
+                }
+
+                LazyColumn(modifier = Modifier.heightIn(max = 220.dp)) {
+                    items(availableSubfolders, key = { it.absolutePath }) { sub ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { browseTarget = sub }
+                                .padding(vertical = 10.dp, horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Default.Folder, contentDescription = null, tint = Wheat)
+                            Text(sub.name, color = Wheat, fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onMoveConfirmed(browseTarget) },
+                colors = ButtonDefaults.buttonColors(containerColor = PineNeedle, contentColor = Wheat)
+            ) {
+                Text("Mover aquí")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar", color = Wheat.copy(alpha = 0.7f))
+            }
+        }
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NeoBrutalFolderCard(
     folder: File,
     accentColor: Color,
+    isSelectMode: Boolean,
+    isSelected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -554,7 +1035,6 @@ fun NeoBrutalFolderCard(
             .fillMaxWidth()
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
-        // Pestaña superior de carpeta física estilo Tuckii
         Box(
             modifier = Modifier
                 .padding(start = 10.dp)
@@ -564,12 +1044,11 @@ fun NeoBrutalFolderCard(
                 .background(accentColor)
                 .border(
                     width = 2.dp,
-                    color = BrutalBorder,
+                    color = if (isSelected) Wheat else BrutalBorder,
                     shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
                 )
         )
 
-        // Cuerpo principal de la tarjeta con sombra dura desplazada
         Box(modifier = Modifier.padding(end = 4.dp, bottom = 4.dp)) {
             Box(
                 modifier = Modifier
@@ -582,43 +1061,58 @@ fun NeoBrutalFolderCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(SurfaceDark)
-                    .border(2.dp, BrutalBorder, RoundedCornerShape(12.dp))
+                    .background(if (isSelected) PineNeedle.copy(alpha = 0.45f) else SurfaceDark)
+                    .border(2.dp, if (isSelected) Wheat else BrutalBorder, RoundedCornerShape(12.dp))
                     .padding(11.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(accentColor)
-                            .border(2.dp, BrutalBorder, RoundedCornerShape(8.dp)),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Folder,
-                            contentDescription = null,
-                            tint = iconTint,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "${stats.first} archivos",
-                            color = Wheat.copy(alpha = 0.75f),
-                            fontSize = 11.sp
-                        )
-                        if (stats.second > 0) {
-                            Text(
-                                text = "${stats.second} carpetas",
-                                color = Wheat.copy(alpha = 0.55f),
-                                fontSize = 10.sp
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(accentColor)
+                                .border(2.dp, BrutalBorder, RoundedCornerShape(8.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Folder,
+                                contentDescription = null,
+                                tint = iconTint,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
+                        Column {
+                            Text(
+                                text = "${stats.first} archivos",
+                                color = Wheat.copy(alpha = 0.75f),
+                                fontSize = 11.sp
+                            )
+                            if (stats.second > 0) {
+                                Text(
+                                    text = "${stats.second} carpetas",
+                                    color = Wheat.copy(alpha = 0.55f),
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                    }
+
+                    if (isSelectMode) {
+                        Icon(
+                            imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                            contentDescription = null,
+                            tint = Wheat,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
 
@@ -635,36 +1129,49 @@ fun NeoBrutalFolderCard(
     }
 }
 
+// Tarjeta multimedia estilo Pinterest (altura natural según proporción de la imagen o video)
 @Composable
-fun NeoBrutalMediaTile(file: File, imageLoader: ImageLoader, onClick: () -> Unit) {
-    Box(modifier = Modifier.padding(end = 3.dp, bottom = 3.dp)) {
+fun PinterestMediaTile(
+    file: File,
+    imageLoader: ImageLoader,
+    isSelectMode: Boolean,
+    isSelected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(modifier = Modifier.padding(end = 4.dp, bottom = 4.dp)) {
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .offset(x = 3.dp, y = 3.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .offset(x = 4.dp, y = 4.dp)
+                .clip(RoundedCornerShape(12.dp))
                 .background(BrutalShadow)
         )
         Box(
             modifier = Modifier
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(10.dp))
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
                 .background(SurfaceDark)
-                .border(2.dp, BrutalBorder, RoundedCornerShape(10.dp))
+                .border(
+                    width = if (isSelected) 3.dp else 2.dp,
+                    color = if (isSelected) Wheat else BrutalBorder,
+                    shape = RoundedCornerShape(12.dp)
+                )
                 .clickable(onClick = onClick)
         ) {
             AsyncImage(
                 model = file,
                 imageLoader = imageLoader,
                 contentDescription = file.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                contentScale = ContentScale.FillWidth,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 110.dp, max = 380.dp)
             )
             if (file.isVideoFile()) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .size(34.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .background(CharcoalBg.copy(alpha = 0.85f))
                         .border(1.5.dp, Wheat, CircleShape),
@@ -675,6 +1182,24 @@ fun NeoBrutalMediaTile(file: File, imageLoader: ImageLoader, onClick: () -> Unit
                         contentDescription = "Video",
                         tint = Wheat,
                         modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+            if (isSelectMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(CharcoalBg.copy(alpha = 0.85f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                        contentDescription = null,
+                        tint = Wheat,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -949,7 +1474,7 @@ fun PermissionScreen(onRequestPermission: () -> Unit) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        BrutalBox(containerColor = SurfaceDark, cornerRadius = 16.dp, shadowOffset = 6.dp) {
+        BrutalBox(fillWidth = true, containerColor = SurfaceDark, cornerRadius = 16.dp, shadowOffset = 6.dp) {
             Column(
                 modifier = Modifier.padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
