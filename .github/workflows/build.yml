@@ -12,6 +12,13 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Mover archivos a la raiz
+        run: |
+          mv .github/workflows/app .
+          mv .github/workflows/build.gradle.kts .
+          mv .github/workflows/gradle.properties .
+          mv .github/workflows/settings.gradle.kts .
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
