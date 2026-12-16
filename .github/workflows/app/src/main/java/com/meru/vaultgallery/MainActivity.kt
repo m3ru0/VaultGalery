@@ -2,6 +2,7 @@ package com.meru.vaultgallery
 
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -141,6 +143,19 @@ fun File.isVideoFile(): Boolean = extension.lowercase() in VideoExts
 fun File.isImageFile(): Boolean = extension.lowercase() in ImageExts
 fun File.isMediaFile(): Boolean = isVideoFile() || isImageFile()
 
+fun loadSecondaryPaths(prefs: SharedPreferences): List<String> {
+    val raw = prefs.getString("secondary_root_paths", "") ?: ""
+    if (raw.isBlank()) return emptyList()
+    return raw.split("\n")
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && File(it).exists() && File(it).isDirectory }
+        .distinct()
+}
+
+fun saveSecondaryPaths(prefs: SharedPreferences, paths: List<String>) {
+    prefs.edit().putString("secondary_root_paths", paths.distinct().joinToString("\n")).apply()
+}
+
 fun moveFileSafely(source: File, targetDir: File): Boolean {
     if (!targetDir.exists()) targetDir.mkdirs()
     if (source.parentFile?.absolutePath == targetDir.absolutePath) return false
@@ -230,9 +245,12 @@ fun VaultGalleryApp(externalUri: Uri?) {
         return
     }
 
-    // Ruta única elegida por el usuario
+    // Ruta principal única y rutas secundarias (solo contenido directo)
     var selectedRootPath by remember {
         mutableStateOf(prefs.getString("selected_root_path", "") ?: "")
+    }
+    var secondaryPaths by remember {
+        mutableStateOf(loadSecondaryPaths(prefs))
     }
     var isPickingRoot by remember {
         val saved = File(selectedRootPath)
@@ -243,12 +261,42 @@ fun VaultGalleryApp(externalUri: Uri?) {
         RootFolderPickerScreen(
             rootStorage = rootStorage,
             initialPath = selectedRootPath.ifEmpty { rootStorage.absolutePath },
+            mainRootPath = selectedRootPath,
+            secondaryPaths = secondaryPaths,
             canCancel = selectedRootPath.isNotEmpty() && File(selectedRootPath).exists(),
             onCancel = { isPickingRoot = false },
-            onFolderSelected = { chosenDir ->
-                selectedRootPath = chosenDir.absolutePath
-                prefs.edit().putString("selected_root_path", chosenDir.absolutePath).apply()
+            onMainFolderSelected = { chosenDir ->
+                val chosenPath = chosenDir.absolutePath
+                selectedRootPath = chosenPath
+                prefs.edit().putString("selected_root_path", chosenPath).apply()
+                if (chosenPath in secondaryPaths) {
+                    val updated = secondaryPaths - chosenPath
+                    secondaryPaths = updated
+                    saveSecondaryPaths(prefs, updated)
+                }
                 isPickingRoot = false
+            },
+            onAddSecondaryFolder = { chosenDir ->
+                val chosenPath = chosenDir.absolutePath
+                when {
+                    chosenPath == selectedRootPath -> {
+                        Toast.makeText(context, "Esa ya es tu carpeta principal", Toast.LENGTH_SHORT).show()
+                    }
+                    chosenPath in secondaryPaths -> {
+                        Toast.makeText(context, "Ya está agregada como secundaria", Toast.LENGTH_SHORT).show()
+                    }
+                    else -> {
+                        val updated = secondaryPaths + chosenPath
+                        secondaryPaths = updated
+                        saveSecondaryPaths(prefs, updated)
+                        Toast.makeText(context, "Secundaria agregada: ${chosenDir.name}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onRemoveSecondaryFolder = { pathToRemove ->
+                val updated = secondaryPaths - pathToRemove
+                secondaryPaths = updated
+                saveSecondaryPaths(prefs, updated)
             }
         )
         return
@@ -256,6 +304,11 @@ fun VaultGalleryApp(externalUri: Uri?) {
 
     val activeRoot = remember(selectedRootPath) { File(selectedRootPath) }
     var currentDir by remember(activeRoot) { mutableStateOf(activeRoot) }
+    var activeSecondaryDir by remember(activeRoot) { mutableStateOf<File?>(null) }
+
+    val isViewingSecondary = activeSecondaryDir != null
+    val displayDir = activeSecondaryDir ?: currentDir
+    val isAtMainRoot = !isViewingSecondary && currentDir.absolutePath == activeRoot.absolutePath
 
     val imageLoader = remember {
         ImageLoader.Builder(context)
@@ -270,6 +323,7 @@ fun VaultGalleryApp(externalUri: Uri?) {
     var showMenu by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var colorPickerFolder by remember { mutableStateOf<File?>(null) }
+    var colorPickerIsSecondary by remember { mutableStateOf(false) }
     var viewerStartIndex by remember { mutableStateOf<Int?>(null) }
 
     // Estado del modo "Acomodar archivos"
@@ -277,15 +331,30 @@ fun VaultGalleryApp(externalUri: Uri?) {
     var selectedPaths by remember { mutableStateOf(setOf<String>()) }
     var showMoveDestinationDialog by remember { mutableStateOf(false) }
 
-    val isAtMainRoot = currentDir.absolutePath == activeRoot.absolutePath
+    val secondaryFolders = remember(isAtMainRoot, secondaryPaths, refreshTrigger, searchQuery) {
+        if (!isAtMainRoot) {
+            emptyList()
+        } else {
+            val query = searchQuery.trim().lowercase()
+            secondaryPaths
+                .map { File(it) }
+                .filter { it.exists() && it.isDirectory }
+                .filter { query.isEmpty() || it.name.lowercase().contains(query) }
+        }
+    }
 
-    val (subfolders, mediaFiles) = remember(currentDir, refreshTrigger, searchQuery) {
-        val children = currentDir.listFiles()?.toList().orEmpty()
+    val (subfolders, mediaFiles) = remember(displayDir, isViewingSecondary, refreshTrigger, searchQuery) {
+        val children = displayDir.listFiles()?.toList().orEmpty()
         val query = searchQuery.trim().lowercase()
-        val dirs = children
-            .filter { it.isDirectory && it.name != ".thumbnails" }
-            .filter { query.isEmpty() || it.name.lowercase().contains(query) }
-            .sortedBy { it.name.lowercase() }
+        val dirs = if (isViewingSecondary) {
+            // Las carpetas secundarias SOLO muestran contenido multimedia directo, nunca subcarpetas
+            emptyList()
+        } else {
+            children
+                .filter { it.isDirectory && it.name != ".thumbnails" }
+                .filter { query.isEmpty() || it.name.lowercase().contains(query) }
+                .sortedBy { it.name.lowercase() }
+        }
         val media = children
             .filter { it.isFile && it.isMediaFile() }
             .filter { query.isEmpty() || it.name.lowercase().contains(query) }
@@ -293,7 +362,7 @@ fun VaultGalleryApp(externalUri: Uri?) {
         dirs to media
     }
 
-    BackHandler(enabled = viewerStartIndex != null || isOrganizeMode || showSearch || !isAtMainRoot) {
+    BackHandler(enabled = viewerStartIndex != null || isOrganizeMode || showSearch || isViewingSecondary || !isAtMainRoot) {
         when {
             viewerStartIndex != null -> viewerStartIndex = null
             isOrganizeMode -> {
@@ -303,6 +372,9 @@ fun VaultGalleryApp(externalUri: Uri?) {
             showSearch -> {
                 showSearch = false
                 searchQuery = ""
+            }
+            isViewingSecondary -> {
+                activeSecondaryDir = null
             }
             !isAtMainRoot -> currentDir.parentFile?.let { parent ->
                 if (parent.absolutePath.startsWith(activeRoot.absolutePath)) {
@@ -341,12 +413,18 @@ fun VaultGalleryApp(externalUri: Uri?) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                if (!isAtMainRoot) {
+                if (isViewingSecondary || !isAtMainRoot) {
                     BrutalBox(
                         containerColor = SurfaceDark,
                         cornerRadius = 12.dp,
                         shadowOffset = 3.dp,
-                        onClick = { currentDir.parentFile?.let { currentDir = it } }
+                        onClick = {
+                            if (isViewingSecondary) {
+                                activeSecondaryDir = null
+                            } else {
+                                currentDir.parentFile?.let { currentDir = it }
+                            }
+                        }
                     ) {
                         Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás", tint = Wheat)
@@ -427,7 +505,7 @@ fun VaultGalleryApp(externalUri: Uri?) {
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "Cambiar carpeta principal",
+                                        text = "Carpeta principal y secundarias",
                                         color = Wheat,
                                         fontWeight = FontWeight.SemiBold
                                     )
@@ -439,6 +517,7 @@ fun VaultGalleryApp(externalUri: Uri?) {
                                     showMenu = false
                                     isOrganizeMode = false
                                     selectedPaths = emptySet()
+                                    activeSecondaryDir = null
                                     isPickingRoot = true
                                 }
                             )
@@ -449,7 +528,7 @@ fun VaultGalleryApp(externalUri: Uri?) {
 
             // Título de la carpeta actual
             Text(
-                text = currentDir.name,
+                text = displayDir.name,
                 color = Wheat,
                 fontSize = 28.sp,
                 lineHeight = 32.sp,
@@ -458,11 +537,15 @@ fun VaultGalleryApp(externalUri: Uri?) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 4.dp)
             )
-            val relativeSubpath = currentDir.absolutePath
-                .removePrefix(activeRoot.absolutePath)
-                .ifEmpty { "/${activeRoot.name}" }
+            val subtitlePath = if (isViewingSecondary) {
+                "Secundaria · ${displayDir.absolutePath.removePrefix(rootStorage.absolutePath)}"
+            } else {
+                currentDir.absolutePath
+                    .removePrefix(activeRoot.absolutePath)
+                    .ifEmpty { "/${activeRoot.name}" }
+            }
             Text(
-                text = relativeSubpath,
+                text = subtitlePath,
                 color = Wheat.copy(alpha = 0.65f),
                 fontSize = 12.sp,
                 maxLines = 1,
@@ -496,7 +579,7 @@ fun VaultGalleryApp(externalUri: Uri?) {
                 }
             }
 
-            // Barra con "+" SOLO en la carpeta principal (no aparece dentro de subcarpetas)
+            // Barra con "+" SOLO en la carpeta principal (no aparece en subcarpetas ni secundarias)
             if (isAtMainRoot && !showSearch) {
                 Row(
                     modifier = Modifier
@@ -554,11 +637,15 @@ fun VaultGalleryApp(externalUri: Uri?) {
                 }
             }
 
-            // Cuadrícula escalonada tipo Pinterest (respeta proporción natural de cada foto/video)
-            if (subfolders.isEmpty() && mediaFiles.isEmpty()) {
+            // Cuadrícula escalonada tipo Pinterest
+            if (subfolders.isEmpty() && secondaryFolders.isEmpty() && mediaFiles.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = if (isAtMainRoot) "Carpeta vacía — toca + para crear una subcarpeta" else "Subcarpeta vacía",
+                        text = when {
+                            isViewingSecondary -> "Carpeta secundaria sin fotos ni videos"
+                            isAtMainRoot -> "Carpeta vacía — toca + para crear una subcarpeta"
+                            else -> "Subcarpeta vacía"
+                        },
                         color = Wheat.copy(alpha = 0.6f),
                         fontSize = 14.sp
                     )
@@ -591,6 +678,7 @@ fun VaultGalleryApp(externalUri: Uri?) {
                             NeoBrutalFolderCard(
                                 folder = folder,
                                 accentColor = folderColor,
+                                isSecondary = false,
                                 isSelectMode = isOrganizeMode,
                                 isSelected = isSelected,
                                 onClick = {
@@ -605,7 +693,50 @@ fun VaultGalleryApp(externalUri: Uri?) {
                                     }
                                 },
                                 onLongClick = {
-                                    if (!isOrganizeMode) colorPickerFolder = folder
+                                    if (!isOrganizeMode) {
+                                        colorPickerIsSecondary = false
+                                        colorPickerFolder = folder
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    if (secondaryFolders.isNotEmpty()) {
+                        item(span = StaggeredGridItemSpan.FullLine) {
+                            Text(
+                                text = "Carpetas secundarias (${secondaryFolders.size})",
+                                color = Wheat,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                modifier = Modifier.padding(
+                                    top = if (subfolders.isNotEmpty()) 6.dp else 0.dp,
+                                    bottom = 2.dp
+                                )
+                            )
+                        }
+                        itemsIndexed(
+                            items = secondaryFolders,
+                            key = { _, f -> "sec_${f.absolutePath}" }
+                        ) { _, folder ->
+                            val savedHex = prefs.getString("color_${folder.absolutePath}", "#A8432F") ?: "#A8432F"
+                            val folderColor = remember(savedHex, refreshTrigger) { parseHexColor(savedHex, BrickRed) }
+                            NeoBrutalFolderCard(
+                                folder = folder,
+                                accentColor = folderColor,
+                                isSecondary = true,
+                                isSelectMode = false,
+                                isSelected = false,
+                                onClick = {
+                                    if (!isOrganizeMode) {
+                                        activeSecondaryDir = folder
+                                    }
+                                },
+                                onLongClick = {
+                                    if (!isOrganizeMode) {
+                                        colorPickerIsSecondary = true
+                                        colorPickerFolder = folder
+                                    }
                                 }
                             )
                         }
@@ -702,7 +833,7 @@ fun VaultGalleryApp(externalUri: Uri?) {
     if (showMoveDestinationDialog) {
         MoveDestinationDialog(
             rootDir = activeRoot,
-            currentDir = currentDir,
+            currentDir = if (isViewingSecondary) activeRoot else currentDir,
             excludedPaths = selectedPaths,
             onDismiss = { showMoveDestinationDialog = false },
             onMoveConfirmed = { targetDir ->
@@ -739,11 +870,20 @@ fun VaultGalleryApp(externalUri: Uri?) {
     }
 
     colorPickerFolder?.let { targetFolder ->
-        val currentHex = prefs.getString("color_${targetFolder.absolutePath}", "#20483A") ?: "#20483A"
+        val defaultHex = if (colorPickerIsSecondary) "#A8432F" else "#20483A"
+        val currentHex = prefs.getString("color_${targetFolder.absolutePath}", defaultHex) ?: defaultHex
         FolderColorDialog(
             folderName = targetFolder.name,
             initialHex = currentHex,
             onDismiss = { colorPickerFolder = null },
+            onRemoveSecondary = if (colorPickerIsSecondary) {
+                {
+                    val updated = secondaryPaths - targetFolder.absolutePath
+                    secondaryPaths = updated
+                    saveSecondaryPaths(prefs, updated)
+                    colorPickerFolder = null
+                }
+            } else null,
             onSave = { newHex ->
                 prefs.edit().putString("color_${targetFolder.absolutePath}", newHex).apply()
                 refreshTrigger++
@@ -753,14 +893,18 @@ fun VaultGalleryApp(externalUri: Uri?) {
     }
 }
 
-// Pantalla inicial para que elijas la única carpeta que mostrará la galería
+// Pantalla para elegir la carpeta principal y agregar/quitar carpetas secundarias
 @Composable
 fun RootFolderPickerScreen(
     rootStorage: File,
     initialPath: String,
+    mainRootPath: String,
+    secondaryPaths: List<String>,
     canCancel: Boolean,
     onCancel: () -> Unit,
-    onFolderSelected: (File) -> Unit
+    onMainFolderSelected: (File) -> Unit,
+    onAddSecondaryFolder: (File) -> Unit,
+    onRemoveSecondaryFolder: (String) -> Unit
 ) {
     var browseDir by remember {
         val start = File(initialPath)
@@ -812,13 +956,13 @@ fun RootFolderPickerScreen(
 
             if (canCancel) {
                 TextButton(onClick = onCancel) {
-                    Text("Cancelar", color = Wheat)
+                    Text("Listo", color = Wheat, fontWeight = FontWeight.Bold)
                 }
             }
         }
 
         Text(
-            text = "Elige tu carpeta",
+            text = "Elige tus carpetas",
             color = Wheat,
             fontSize = 28.sp,
             fontWeight = FontWeight.Black,
@@ -831,24 +975,115 @@ fun RootFolderPickerScreen(
             modifier = Modifier.padding(bottom = 12.dp)
         )
 
+        // Botón 1: Carpeta principal (muestra contenido + árbol de subcarpetas)
         BrutalBox(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
             fillWidth = true,
             containerColor = PineNeedle,
             cornerRadius = 12.dp,
             shadowOffset = 4.dp,
-            onClick = { onFolderSelected(browseDir) }
+            onClick = { onMainFolderSelected(browseDir) }
         ) {
             Box(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 13.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Usar \"${browseDir.name}\" como carpeta única",
+                    text = "Usar \"${browseDir.name}\" como carpeta principal",
                     color = Wheat,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+            }
+        }
+
+        // Botón 2: Agregar carpeta secundaria (solo muestra su contenido directo, sin subcarpetas)
+        val isAlreadyMain = browseDir.absolutePath == mainRootPath
+        val isAlreadySecondary = browseDir.absolutePath in secondaryPaths
+        BrutalBox(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+            fillWidth = true,
+            containerColor = if (isAlreadyMain || isAlreadySecondary) SurfaceDark else BrickRed,
+            cornerRadius = 12.dp,
+            shadowOffset = 4.dp,
+            onClick = { onAddSecondaryFolder(browseDir) }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = if (isAlreadySecondary) Icons.Default.CheckCircle else Icons.Default.Add,
+                    contentDescription = null,
+                    tint = Wheat,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = when {
+                        isAlreadyMain -> "Ya es tu carpeta principal"
+                        isAlreadySecondary -> "\"${browseDir.name}\" ya es secundaria"
+                        else -> "Agregar \"${browseDir.name}\" como secundaria"
+                    },
+                    color = Wheat,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // Lista horizontal de carpetas secundarias agregadas (con X para quitar)
+        if (secondaryPaths.isNotEmpty()) {
+            Text(
+                text = "Secundarias agregadas (${secondaryPaths.size}) · solo contenido directo:",
+                color = Wheat.copy(alpha = 0.75f),
+                fontSize = 11.sp,
+                modifier = Modifier.padding(bottom = 6.dp)
+            )
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp)
+            ) {
+                items(secondaryPaths, key = { it }) { secPath ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(SurfaceDark)
+                            .border(1.5.dp, Wheat.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                            .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = File(secPath).name,
+                            color = Wheat,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        IconButton(
+                            onClick = { onRemoveSecondaryFolder(secPath) },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Quitar secundaria",
+                                tint = BrickRed,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -1017,15 +1252,16 @@ fun MoveDestinationDialog(
 fun NeoBrutalFolderCard(
     folder: File,
     accentColor: Color,
+    isSecondary: Boolean = false,
     isSelectMode: Boolean,
     isSelected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val stats = remember(folder) {
+    val stats = remember(folder, isSecondary) {
         val list = folder.listFiles().orEmpty()
         val filesCount = list.count { it.isFile && it.isMediaFile() }
-        val dirsCount = list.count { it.isDirectory && it.name != ".thumbnails" }
+        val dirsCount = if (isSecondary) 0 else list.count { it.isDirectory && it.name != ".thumbnails" }
         filesCount to dirsCount
     }
     val iconTint = remember(accentColor) { contrastIconColor(accentColor) }
@@ -1096,7 +1332,13 @@ fun NeoBrutalFolderCard(
                                 color = Wheat.copy(alpha = 0.75f),
                                 fontSize = 11.sp
                             )
-                            if (stats.second > 0) {
+                            if (isSecondary) {
+                                Text(
+                                    text = "Secundaria",
+                                    color = Wheat.copy(alpha = 0.6f),
+                                    fontSize = 10.sp
+                                )
+                            } else if (stats.second > 0) {
                                 Text(
                                     text = "${stats.second} carpetas",
                                     color = Wheat.copy(alpha = 0.55f),
@@ -1262,6 +1504,7 @@ fun FolderColorDialog(
     folderName: String,
     initialHex: String,
     onDismiss: () -> Unit,
+    onRemoveSecondary: (() -> Unit)? = null,
     onSave: (String) -> Unit
 ) {
     var hexInput by remember { mutableStateOf(initialHex) }
@@ -1272,11 +1515,25 @@ fun FolderColorDialog(
         containerColor = SurfaceDark,
         title = { Text("Color de \"$folderName\"", color = Wheat, fontWeight = FontWeight.Bold) },
         text = {
-            ColorSelectorSection(
-                hexInput = hexInput,
-                previewColor = previewColor,
-                onHexChange = { hexInput = it }
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ColorSelectorSection(
+                    hexInput = hexInput,
+                    previewColor = previewColor,
+                    onHexChange = { hexInput = it }
+                )
+                if (onRemoveSecondary != null) {
+                    TextButton(
+                        onClick = onRemoveSecondary,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Quitar de carpetas secundarias",
+                            color = BrickRed,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         },
         confirmButton = {
             Button(
