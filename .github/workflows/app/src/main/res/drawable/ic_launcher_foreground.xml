@@ -5,53 +5,65 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Silueta principal (cabeza, puntas del cabello y cuello) -->
+    <!-- Placa interior suave -->
     <path
-        android:fillColor="#262421"
-        android:pathData="
-            M 54,23
-            C 66,23 75,30 78,41
-            L 84,48 L 78,51 L 82,56 L 74,58
-            C 73,63 70,67 66,70
-            L 66,79 L 63,71
-            C 61,72 59,73 57,73
-            L 64,90 L 44,90 L 51,73
-            C 49,73 47,72 45,71
-            L 42,79 L 42,70
-            C 38,67 35,63 34,58
-            L 26,56 L 30,51 L 24,48 L 30,41
-            C 33,30 42,23 54,23 Z" />
+        android:fillColor="#3755BB"
+        android:pathData="M42,35 L66,35 C70.5,35 73,37.5 73,42 L73,66 C73,70.5 70.5,73 66,73 L42,73 C37.5,73 35,70.5 35,66 L35,42 C35,37.5 37.5,35 42,35 Z" />
 
-    <!-- Ojo izquierdo con lágrima -->
+    <!-- Marco exterior irregular tipo pincel -->
     <path
-        android:fillColor="#EFE5C3"
-        android:pathData="
-            M 44,47
-            A 3.6,3.6 0 1,0 44,54.2
-            A 3.6,3.6 0 1,0 44,47 Z" />
-    <path
-        android:fillColor="#EFE5C3"
-        android:pathData="
-            M 43.2,53.5
-            L 44.8,53.5
-            C 45.8,56.5 46.2,59.5 44,59.5
-            C 41.8,59.5 42.2,56.5 43.2,53.5 Z" />
+        android:fillColor="@android:color/transparent"
+        android:pathData="M37,31.5 C46,30.2 58,31.6 69.5,30.7 C74.4,30.5 77.2,33.5 77.1,39.5 C76.6,49 77.8,59 76.9,68.8 C76.7,74.2 73.9,76.8 68.5,77.1 C58.5,77.8 47.5,76.4 38.2,77.2 C33.1,77.5 30.8,74.2 31.1,68.5 C31.6,58.5 30.4,48.5 31.2,38.8 C31.4,34.1 33.4,32.1 37,31.5 Z"
+        android:strokeWidth="2.8"
+        android:strokeColor="#7AB6D1"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 
-    <!-- Ojo derecho redondo -->
+    <!-- Segundo trazo sutil de textura pincel -->
     <path
-        android:fillColor="#EFE5C3"
-        android:pathData="
-            M 64,47
-            A 3.6,3.6 0 1,0 64,54.2
-            A 3.6,3.6 0 1,0 64,47 Z" />
+        android:fillColor="@android:color/transparent"
+        android:pathData="M41,30.2 C51,29.6 61,30.8 70.8,29.9 M78.2,38 C78.6,47 77.8,57 78.1,67.5 M68,78.1 C58,78.5 47,77.9 37.8,78.4 M29.9,67.8 C29.5,58 30.2,48 29.8,39"
+        android:strokeAlpha="0.55"
+        android:strokeWidth="1.2"
+        android:strokeColor="#E1E9EE"
+        android:strokeLineCap="round" />
 
-    <!-- Boca / dientes segmentados -->
+    <!-- Cuerpo trasero y pestaña de la carpeta -->
     <path
-        android:fillColor="#EFE5C3"
-        android:pathData="
-            M 44.5,63.5 L 47.2,63.2 L 47.2,65.6 L 44.2,66.0 Z
-            M 48.2,63.1 L 51.0,62.9 L 51.0,65.4 L 48.2,65.5 Z
-            M 52.0,62.9 L 56.0,62.9 L 56.0,65.4 L 52.0,65.4 Z
-            M 57.0,62.9 L 59.8,63.1 L 59.8,65.5 L 57.0,65.4 Z
-            M 60.8,63.2 L 63.5,63.5 L 63.8,66.0 L 60.8,65.6 Z" />
+        android:fillColor="#2B334C"
+        android:pathData="M40.5,43 L49,43 C50.5,43 51.3,43.8 52,45.2 L52.8,46.6 L65,46.6 C66.8,46.6 68,47.8 68,49.6 L68,61.5 C68,63.4 66.6,64.8 64.7,64.8 L41.3,64.8 C39.4,64.8 38,63.4 38,61.5 L38,45.5 C38,44.1 39.1,43 40.5,43 Z"
+        android:strokeWidth="1.8"
+        android:strokeColor="#E1E9EE"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Franja clara interior tipo hoja -->
+    <path
+        android:fillColor="#E1E9EE"
+        android:pathData="M41.5,48.3 L64.5,48.3 C65.1,48.3 65.5,48.7 65.5,49.3 L65.5,51 L40.5,51 L40.5,49.3 C40.5,48.7 40.9,48.3 41.5,48.3 Z" />
+
+    <!-- Solapa frontal de la carpeta -->
+    <path
+        android:fillColor="#7AB6D1"
+        android:pathData="M40.5,50.8 L65.5,50.8 C67,50.8 68,51.8 68,53.3 L68,61.8 C68,63.5 66.6,64.8 65,64.8 L41,64.8 C39.4,64.8 38,63.5 38,61.8 L38,53.3 C38,51.8 39,50.8 40.5,50.8 Z"
+        android:strokeWidth="1.8"
+        android:strokeColor="#E1E9EE"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+
+    <!-- Estrella superior derecha -->
+    <path
+        android:fillColor="#DEB485"
+        android:pathData="M79,23.8 L80.2,26.4 L83.0,26.7 L80.9,28.6 L81.5,31.4 L79,30.0 L76.5,31.4 L77.1,28.6 L75.0,26.7 L77.8,26.4 Z"
+        android:strokeWidth="0.9"
+        android:strokeColor="#DEB485"
+        android:strokeLineJoin="round" />
+
+    <!-- Estrella inferior izquierda -->
+    <path
+        android:fillColor="#DEB485"
+        android:pathData="M28,75.0 L29.1,77.5 L31.8,77.8 L29.8,79.6 L30.4,82.2 L28,80.9 L25.6,82.2 L26.2,79.6 L24.2,77.8 L26.9,77.5 Z"
+        android:strokeWidth="0.9"
+        android:strokeColor="#DEB485"
+        android:strokeLineJoin="round" />
 </vector>
